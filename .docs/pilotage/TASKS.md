@@ -1,12 +1,16 @@
 # Taches actives
 
-- [ ] `PREMIUM-LOBBY-MODERATION-01` Prêt — Publier la version mobile qui inclut la modération du lobby validée. Les fonctions et les règles Firestore sont en production.
+- [ ] Essai Premium — Vérifier sur appareil l’absence de publicité dès la première partie et de popup « Réserve de coins faible » à 200 coins. Vérifier aussi l’expiration et le lien d’actualisation après paiement quand le site et l’app sont publiés.
 
-- [ ] `BUG-MULTI-START-01` Prêt — Publier les règles Firestore acceptant le premier signal de présence à l’arrivée, puis la version mobile du lobby. Les fonctions de démarrage et de gestion des places sont en production.
+- [ ] `TCHAT-MULTI` Prêt pour validation sur appareils — Installer l’APK 2.5.7 (code 46) sur deux téléphones et vérifier le premier message de chaque joueur à une table avec un bot.
 
-- [ ] [Trello #14](https://trello.com/c/tWSa407M) Prêt — Publier sur Google Play le bundle 2.5.4 intégrant le cadeau de bienvenue accessible depuis l’accueil, puis vérifier la première partie depuis une installation du Store.
+- [ ] `BUG-MULTI-START-01` En cours — La version mobile 2.5.5 est publiée. Vérifier que les règles Firestore de production acceptent le premier signal de présence à l’arrivée.
 
-- [ ] [Trello #145](https://trello.com/c/Ek7ZEsCJ) En cours — Le correctif est validé en préproduction et les Cloud Functions sont déployées. Il reste à publier la 2.5.4, à activer les publicités synchronisées en production et à vérifier un match gratuit et un match mixte.
+- [ ] Android 2.5.5 — Vérifier la première partie après le crédit du cadeau de bienvenue.
+
+- [ ] [Trello #145](https://trello.com/c/Ek7ZEsCJ) En cours — Les cinq Cloud Functions du correctif sont déployées en production et l’APK signé 2.5.6 est disponible. Vérifier sur appareils une table gratuite (manches 3 et 6, pub indisponible, reprise avec un seul humain connecté après le départ de l’hôte) et une table mixte. Confirmer la configuration des publicités synchronisées en production.
+
+- [ ] Statistiques admin « 24 h » — Vérifier en production qu’une partie multijoueur terminée apparaît dans le bon créneau horaire.
 
 - [ ] `BUG-MULTI-TIMER-01` En cours — Marge serveur réduite de 3 s à 1 s après expiration du timer ; validation appareil et publication à réaliser.
 - [ ] `BUG-MULTI-JOIN-01` En cours — Jointure atomique autorisée dans les tables coordonnées en attente ; règles Firestore à publier et validation appareil à réaliser.

@@ -51,6 +51,44 @@ afterAll(async () => {
 
 describe('Multiplayer Synchronization (Firestore Emulator)', () => {
 
+    it('delivers the first quick chat between the two players in a coordinated room with a bot', async () => {
+        const roomId = 'COORD_CHAT';
+        const players = ['host', 'guest', 'bot'].map(uid => ({
+            ...playerProfile(uid), status: uid === 'bot' ? 'BOT' : 'HUMAN',
+        }));
+        await testEnv.withSecurityRulesDisabled(async context => {
+            await setDoc(doc(context.firestore(), 'rooms', roomId), {
+                roomId, status: 'PLAYING', coordinatorVersion: 1, lobbyCreatorId: 'host',
+                playerIds: ['host', 'guest'], players,
+                gameState: { phase: 'PLAYING', players },
+            });
+        });
+        const host = doc(testEnv.authenticatedContext('host').firestore(), 'rooms', roomId);
+        const guest = doc(testEnv.authenticatedContext('guest').firestore(), 'rooms', roomId);
+        const outsider = doc(testEnv.authenticatedContext('outsider').firestore(), 'rooms', roomId);
+        const greeting = { content: 'Bien joué !', timestamp: Date.now(), nonce: 'first' };
+        const reply = { content: '👏', timestamp: Date.now(), nonce: 'reply' };
+
+        let unsubscribe: (() => void) | undefined;
+        const received = new Promise<unknown>((resolve, reject) => {
+            unsubscribe = onSnapshot(guest, snapshot => {
+                const entry = snapshot.data()?.quickChats?.host;
+                if (entry) resolve(entry);
+            }, reject);
+        });
+        try {
+            await assertSucceeds(updateDoc(host, { 'quickChats.host': greeting }));
+            expect(await received).toEqual(greeting);
+            await assertSucceeds(updateDoc(guest, { 'quickChats.guest': reply }));
+            expect((await getDoc(host)).get('quickChats')).toEqual({ host: greeting, guest: reply });
+            await assertFails(updateDoc(guest, { 'quickChats.host': reply }));
+            await assertFails(updateDoc(outsider, { 'quickChats.outsider': reply }));
+            await assertFails(updateDoc(guest, { 'quickChats.guest': { ...reply, nonce: 'combined' }, 'gameState.phase': 'MATCH_END' }));
+        } finally {
+            unsubscribe?.();
+        }
+    });
+
     it('Scenario 1: Creates a room, players join, state transitions to PLAYING', async () => {
         const hostContext = testEnv.authenticatedContext('user_host');
         const guestContext = testEnv.authenticatedContext('user_guest');

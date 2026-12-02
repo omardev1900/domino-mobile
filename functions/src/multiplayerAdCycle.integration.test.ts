@@ -5,7 +5,7 @@ import { addWaitingRoomBot, releaseWaitingRoomSeat } from './waitingRoomSeats';
 import { startCoordinatedRoom } from './coordinatedRoomStart';
 import { prepareRoomBuyIn } from './coordinatedRoomBuyIn';
 import { settleRoomBuyIn } from './multiplayerBuyIn';
-import { advanceAdCycle } from './multiplayerAdCycle';
+import { advanceAdCycle, needsIntermission, makeAdCycle, shouldRecheckAdCycle } from './multiplayerAdCycle';
 import { getTransitionFingerprint } from './gameCoordinator';
 import { applyTerminalTransition } from './terminalGameCoordinator';
 import { GameRoom } from './gameCore/types';
@@ -138,6 +138,20 @@ describe('Multiplayer ad coordination on Firestore', () => {
         assert.equal((await room.read()).createdBy, room.ids[0]);
     });
 
+    it('uses one opportunity per third completed manche across rounds and state revisions', async () => {
+        const room = await lobby('ads-cadence');
+        await room.start();
+        const started = await room.read();
+        const state = started.gameState!;
+        for (const mancheNumber of [1, 2, 3, 4, 5, 6]) {
+            const end = { ...state, phase: 'MANCHE_END' as const, mancheNumber };
+            assert.equal(needsIntermission({ ...started, gameState: end }), [3, 6].includes(mancheNumber));
+            assert.equal(needsIntermission({ ...started, gameState: { ...end, phase: 'PARTIE_END' } }), false);
+            assert.equal(makeAdCycle('session', 'INTERMISSION', end, 1).id,
+                makeAdCycle('session', 'INTERMISSION', { ...end, stateVersion: 24, roundNumber: 9 }, 2).id);
+        }
+    });
+
     it('debits once, waits for three confirmations and ignores old cycles', async () => {
         const room = await lobby('ads-three-free');
         await Promise.all([room.start(), room.start()]);
@@ -247,6 +261,74 @@ describe('Multiplayer ad coordination on Firestore', () => {
         await advanceAdCycle(db, room.ref.id, cycle.id, room.ids[2], () => recoveryTime);
         assert.equal((await room.read()).gameState?.phase, 'PLAYING');
         assert.equal((await room.read()).adCycle, null);
+        assert.deepEqual(await room.coins(), [900, 900, 900]);
+    });
+
+    for (const connected of [1, 2]) {
+        it(`continues the same match with ${connected} connected player(s) after an ad timeout`, async () => {
+            const room = await lobby(`ads-survivors-${connected}`);
+            await room.start();
+            const start = await room.read();
+            const cycle = start.adCycle!;
+            const survivors = room.ids.slice(-connected); // Original host is offline.
+            for (const id of survivors) await advanceAdCycle(db, room.ref.id, cycle.id, id);
+            assert.equal((await room.read()).gameState?.phase, 'DEALING');
+
+            const now = cycle.deadline;
+            await room.ref.update({
+                heartbeats: Object.fromEntries(survivors.map(id => [id, admin.firestore.Timestamp.fromMillis(now)])),
+            });
+            assert.equal(shouldRecheckAdCycle(await room.read(), now), true);
+            const expire = () => advanceAdCycle(db, room.ref.id, cycle.id, undefined, () => now);
+            await Promise.all([expire(), expire()]);
+            const resumed = await room.read();
+            assert.equal(resumed.replaySessionId, start.replaySessionId);
+            assert.equal(resumed.gameState?.phase, 'PLAYING');
+            assert.equal(resumed.gameState?.lastActionTimestamp, now);
+            assert.equal(resumed.adCycle, null);
+            assert.equal(resumed.adCancelled, false);
+            assert.deepEqual(resumed.gameState?.players.map(player => player.status),
+                room.ids.map(id => survivors.includes(id) ? 'HUMAN' : 'DISCONNECTED'));
+            assert.deepEqual(await room.coins(), [900, 900, 900]);
+
+            // At the next ad break the missing seats are already absent: no timeout needed.
+            await room.ref.update({ 'gameState.phase': 'MANCHE_END', 'gameState.mancheNumber': 3 });
+            await applyTerminalTransition(db, room.ref.id, getTransitionFingerprint((await room.read()).gameState!));
+            const intermission = (await room.read()).adCycle!;
+            for (const id of survivors) await advanceAdCycle(db, room.ref.id, intermission.id, id);
+            const next = await room.read();
+            assert.equal(next.gameState?.phase, 'PLAYING');
+            assert.equal(next.gameState?.mancheNumber, 4);
+            assert.equal(next.replaySessionId, start.replaySessionId);
+            assert.deepEqual(await room.coins(), [900, 900, 900]);
+        });
+    }
+
+    it('waits for the last connected viewer even after surrender and both deadlines', async () => {
+        const room = await lobby('ads-last-viewer');
+        await room.start();
+        const initial = await room.read();
+        const cycle = initial.adCycle!;
+        const viewer = room.ids[2];
+        await room.ref.update({
+            'gameState.players': initial.gameState!.players.map(player => ({
+                ...player, status: player.id === viewer ? 'HUMAN' : 'SURRENDERED',
+            })),
+        });
+        await advanceAdCycle(db, room.ref.id, cycle.id);
+        for (const expiredAt of [cycle.deadline, cycle.deadline + 45_000]) {
+            await room.ref.update({ [`heartbeats.${viewer}`]: admin.firestore.Timestamp.fromMillis(expiredAt) });
+            await advanceAdCycle(db, room.ref.id, cycle.id, undefined, () => expiredAt);
+            const waiting = await room.read();
+            assert.equal(waiting.adCancelled, false);
+            assert.equal(waiting.gameState?.phase, 'DEALING');
+            assert.equal(waiting.adCycle?.reconnecting, true);
+        }
+        const late = (await room.read()).adCycle!.deadline + 1;
+        await advanceAdCycle(db, room.ref.id, cycle.id, viewer, () => late);
+        const resumed = await room.read();
+        assert.equal(resumed.gameState?.phase, 'PLAYING');
+        assert.deepEqual(resumed.gameState.players.map(p => p.status), ['SURRENDERED', 'SURRENDERED', 'HUMAN']);
         assert.deepEqual(await room.coins(), [900, 900, 900]);
     });
 

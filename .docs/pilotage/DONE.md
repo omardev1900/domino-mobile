@@ -1,6 +1,32 @@
 # Taches terminees
 
+### 2026-12-02
+
+- [x] Partager un cache quotidien du statut Premium sur mobile, le mettre à jour après activation et actualiser depuis le retour de paiement sur le site.
+
+- [x] Confirmer l’accès Premium auprès du serveur avant les publicités automatiques et réserver l’alerte de solde faible aux comptes gratuits.
+
+- [x] Publier les règles Firestore du tchat rapide sur `domino-martinique-v1` et générer l’APK signé Android 2.5.7 (code 46). Signature, alignement et version vérifiés.
+
+- [x] Corriger la transmission du premier message de tchat rapide dans les salles coordonnées et afficher un retour si l’envoi est refusé.
+
+- [x] Déployer les cinq Cloud Functions du correctif multijoueur sur `domino-martinique-v1` et générer en local l’APK signé Android 2.5.6 (code 45). Signature, alignement et version vérifiés.
+
+- [x] Protéger le dernier joueur connecté lors des pauses publicitaires et du nettoyage des salles. La partie reprend avec ses mises et ses places lorsque les joueurs présents ont terminé leur pub.
+
+- [x] Multijoueur gratuit — supprimer les déclenchements locaux concurrents entre manches, précharger les interstitielles et resynchroniser la table après fermeture.
+
+- [x] Publication de la version Android 2.5.5 sur Google Play confirmée. Elle inclut la modération du lobby (`PREMIUM-LOBBY-MODERATION-01`) et le correctif du lancement automatique (`BUG-MULTI-START-01`).
+
+- [x] [Trello #14](https://trello.com/c/tWSa407M) Installation de la 2.5.5 depuis Google Play et crédit du cadeau de bienvenue validés en production.
+
+- [x] Déploiement des statistiques admin, dont la vue « 24 h », confirmé.
+
 ### 2026-11-26
+
+- [x] Enregistrer la fin des parties multijoueur côté serveur pour alimenter l’onglet « 24 h » des statistiques admin.
+
+- [x] Générer localement l’APK Android signé 2.5.5 (code 44) pour partage direct. Signature, alignement et métadonnées vérifiés.
 
 - [x] `REPLAY-CAPTURE-PREMIUM-01` Réserver la capture au solo Premium et aux matchs multijoueurs avec au moins un participant Premium au démarrage. Masquer l’accès au replay dans les résultats des matchs sans capture. Règles Firestore et sept Cloud Functions déployées sur `domino-martinique-v1`.
 
@@ -20,7 +46,7 @@
 
 - [x] `PREMIUM-LOBBY-MODERATION-01` Permettre au créateur Premium d’exclure un invité avant le démarrage. La fonction vérifie le droit Premium et les règles Firestore protègent les places des nouvelles tables.
 
-- [x] `BUG-MULTI-START-01` Rétablir le lancement automatique après une reconnexion et gérer les départs du lobby dans une transaction, avec transfert d’hôte et remplacement d’un joueur absent. La publication de la version mobile est suivie dans les tâches actives.
+- [x] `BUG-MULTI-START-01` Rétablir le lancement automatique après une reconnexion et gérer les départs du lobby dans une transaction, avec transfert d’hôte et remplacement d’un joueur absent.
 
 ### 2026-11-22
 

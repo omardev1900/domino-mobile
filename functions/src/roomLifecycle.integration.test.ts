@@ -70,6 +70,25 @@ describe('roomLifecycle avec Firestore Emulator', () => {
         assert.equal(resetRoom?.players[0].isHost, true);
     });
 
+    it('protects the last connected player and rechecks stale cleanup candidates', async () => {
+        const room = finalRoom();
+        room.roomId = 'occupied-stale-room';
+        room.gameState!.phase = 'PLAYING';
+        const ref = db.collection('rooms').doc(room.roomId);
+        await ref.set({ ...room, heartbeats: { p1: admin.firestore.Timestamp.now() } });
+        const user = db.collection('users').doc('p1');
+        await user.set({ activeRoomId: room.roomId });
+        assert.equal(await closeRoomAndClearUsers(db, ref.id), false);
+        assert.equal((await user.get()).get('activeRoomId'), room.roomId);
+        assert.equal((await ref.get()).get('status'), 'PLAYING');
+
+        // An old deletion request for a finished session races with a rematch.
+        assert.equal(await closeRoomAndClearUsers(db, ref.id, true), false);
+        await ref.update({ heartbeats: {}, lastActivity: Date.now() });
+        assert.equal(await closeRoomAndClearUsers(db, ref.id), false);
+        assert.equal((await ref.get()).get('status'), 'PLAYING');
+    });
+
     it('ferme une salle inactive et libere seulement ses participants', async () => {
         const room = finalRoom();
         room.roomId = 'stale-room';

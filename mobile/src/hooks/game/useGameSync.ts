@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GameState, GameRoom } from '../../core/types';
 import { db } from '../../core/services/firebase';
-import { doc, onSnapshot, runTransaction, getDoc } from 'firebase/firestore';
+import { doc, onSnapshot, runTransaction, getDoc, getDocFromServer } from 'firebase/firestore';
 import { LogService } from '../../core/services/LogService';
 
 export interface UseGameSyncProps {
@@ -18,6 +18,8 @@ export interface UseGameSyncResult {
     roomData: GameRoom | null;
     isStarting: boolean;
     connectionError: string | null;
+    refreshAfterAd: () => void;
+    resumedDuringAd: boolean;
     safeUpdateGameState: (gameId: string, newState: GameState) => Promise<void>;
     setGameState: React.Dispatch<React.SetStateAction<GameState | null>>;
     setIsStarting: React.Dispatch<React.SetStateAction<boolean>>;
@@ -34,6 +36,41 @@ export const useGameSync = ({
     const [roomData, setRoomData] = useState<GameRoom | null>(null);
     const [isStarting, setIsStarting] = useState(false);
     const [connectionError, setConnectionError] = useState<string | null>(null);
+
+    const latestRoom = useRef<GameRoom | null>(null);
+    const [adReturnRead, setAdReturnRead] = useState<{ gameId: string }>();
+    const [resumedDuringAd, setResumedDuringAd] = useState(false);
+    const refreshAfterAd = useCallback(() => {
+        if (gameId) setAdReturnRead({ gameId });
+    }, [gameId]);
+
+    useEffect(() => {
+        if (!gameId || isSoloMode || adReturnRead?.gameId !== gameId) return;
+        let active = true;
+        let timer: ReturnType<typeof setTimeout>;
+        const previousRoom = latestRoom.current;
+        void getDocFromServer(doc(db, 'rooms', gameId)).then(snapshot => {
+            if (!active) return;
+            const fetched = snapshot.data() as GameRoom | undefined;
+            // A live snapshot delivered in the meantime takes precedence.
+            if (fetched && latestRoom.current === previousRoom) {
+                latestRoom.current = fetched;
+                setRoomData(fetched);
+                setGameState(fetched.gameState);
+                setConnectionError(null);
+            }
+            const room = latestRoom.current;
+            if (room?.gameState?.phase === 'PLAYING' && !room.adCycle) {
+                setResumedDuringAd(true);
+                timer = setTimeout(() => setResumedDuringAd(false), 4000);
+            }
+        }).catch(error => LogService.warn('GameSync', 'Unable to refresh room after ad.', error));
+        return () => {
+            active = false;
+            clearTimeout(timer);
+            setResumedDuringAd(false);
+        };
+    }, [adReturnRead, gameId, isSoloMode]);
 
     // Store latest state for safety
     const gameStateRef = useRef<GameState | null>(null);
@@ -60,9 +97,12 @@ export const useGameSync = ({
         // First, explicitly declare we are online
         void signalPlayerOnline();
 
-        const unsubscribe = onSnapshot(roomRef, (docSnap) => {
+        const unsubscribe = onSnapshot(roomRef, { includeMetadataChanges: true }, (docSnap) => {
             if (docSnap.exists()) {
                 const data = docSnap.data({ serverTimestamps: 'previous' }) as GameRoom;
+                if (data.adCycle && docSnap.metadata?.fromCache) return;
+                const sameSession = latestRoom.current?.replaySessionId === data.replaySessionId;
+                latestRoom.current = data;
                 setConnectionError(null); // Clear error on successful snapshot
                 setRoomData(data);
                 setIsStarting(false);
@@ -84,7 +124,7 @@ export const useGameSync = ({
                     // Avec <= , le snapshot réfléchi après mise à jour locale optimiste (même version)
                     // était bloqué, empêchant les non-hosts de recevoir des mises à jour légitimes
                     // dans certains cas de concurrence. On ignore uniquement les snapshots PLUS ANCIENS.
-                    if (gameStateRef.current && incomingVersion < currentVersion && incomingVersion !== 0) {
+                    if (sameSession && gameStateRef.current && incomingVersion < currentVersion && incomingVersion !== 0) {
                         LogService.warn('GameSync', `[SYNC] 🛑 Ignoring stale snapshot: ${incomingVersion} < ${currentVersion}`);
                         return;
                     }
@@ -261,6 +301,8 @@ export const useGameSync = ({
         roomData,
         isStarting,
         connectionError,
+        refreshAfterAd,
+        resumedDuringAd,
         safeUpdateGameState,
         setGameState,
         setIsStarting,

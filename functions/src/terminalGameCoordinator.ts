@@ -9,7 +9,7 @@ import {
 } from './gameCoordinator';
 import { GameRoom } from './gameCore/types';
 import { recordReplayTransition } from './replayCapture';
-import { makeAdCycle, needsIntermission, advanceAdCycle } from './multiplayerAdCycle';
+import { makeAdCycle, needsIntermission, advanceAdCycle, shouldRecheckAdCycle } from './multiplayerAdCycle';
 import { finalizeCoordinatedMatch } from './matchFinalizer';
 
 // L'animation client révèle le vainqueur après son entrée. Six secondes lui
@@ -108,9 +108,7 @@ export const createTerminalGameCoordinator = (
             if (afterRoom.adCycle) {
                 const beforeRoom = change.before.data() as GameRoom;
                 const cycle = afterRoom.adCycle;
-                if (cycle.kind !== 'FINAL' && cycle.id === beforeRoom.adCycle?.id
-                    && (afterRoom.participantIds?.every(id => cycle.confirmedPlayerIds.includes(id))
-                        || afterRoom.gameState?.players.some(player => player.status === 'SURRENDERED'))) {
+                if (cycle.id === beforeRoom.adCycle?.id && shouldRecheckAdCycle(afterRoom)) {
                     await advanceAdCycle(db, event.params.roomId, cycle.id);
                 }
                 return;

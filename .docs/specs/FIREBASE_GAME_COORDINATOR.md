@@ -26,6 +26,11 @@ qu'apres validation complete de la precedente.
 10. Aucun service EAS n'est utilise. Les builds Android restent locaux.
 11. Aucun secret ou compte de service n'est ajoute au depot.
 12. Une erreur de test bloque le passage a l'etape suivante.
+13. Tant qu'au moins un humain participe encore et signale sa présence, un abandon,
+    une déconnexion ou le nettoyage des salles inactives ne doit pas annuler la partie.
+    À la pause publicitaire, attendre les joueurs présents qui regardent leur pub,
+    puis reprendre la même partie avec eux, y compris si l'hôte est absent.
+    Les places déconnectées restent jouées par le serveur et peuvent être reprises.
 
 ## 3. Protocole obligatoire pour chaque etape
 

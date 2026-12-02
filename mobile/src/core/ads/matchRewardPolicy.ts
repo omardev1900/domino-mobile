@@ -14,8 +14,7 @@ export function shouldShowMancheInterstitial(
     phase: GamePhase | null,
     mancheNumber: number | null | undefined,
     hasPremium: boolean,
-    isAdLoaded: boolean,
-    allMultiplayerPlayersFree: boolean
+    isAdLoaded: boolean
 ): boolean {
     return platform !== 'web'
         && phase === 'MANCHE_END'
@@ -24,7 +23,7 @@ export function shouldShowMancheInterstitial(
         && mancheNumber % 3 === 0
         && !hasPremium
         && isAdLoaded
-        && (isSoloMode || allMultiplayerPlayersFree);
+        && isSoloMode;
 }
 
 export function shouldShowLocalMatchEndInterstitial(

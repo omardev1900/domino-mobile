@@ -4,6 +4,7 @@ import * as functions from 'firebase-functions';
 import { z, ZodError } from 'zod';
 
 import { getMatchParticipantIds } from './matchFinalizer';
+import { timestampToMillis } from './presenceCoordinator';
 import { GameRoom } from './gameCore/types';
 import {
     enforceCallableRateLimit,
@@ -89,6 +90,9 @@ export const requestCoordinatedRematch = async (
     });
 };
 
+export const INACTIVE_ROOM_MS = 15 * 60_000;
+export const FINISHED_ROOM_RETENTION_MS = 24 * 60 * 60_000;
+
 export const closeRoomAndClearUsers = async (
     db: admin.firestore.Firestore,
     roomId: string,
@@ -100,6 +104,18 @@ export const closeRoomAndClearUsers = async (
         if (!snapshot.exists) return false;
         const room = snapshot.data() as GameRoom;
         const participantIds = getMatchParticipantIds(room);
+        const cutoff = Date.now() - (deleteFinishedRoom ? FINISHED_ROOM_RETENTION_MS : INACTIVE_ROOM_MS);
+        if (typeof room.lastActivity !== 'number' || room.lastActivity >= cutoff) return false;
+        if (deleteFinishedRoom) {
+            if (room.status !== 'FINISHED') return false;
+        } else {
+            if (room.status !== 'PLAYING' && room.status !== 'WAITING') return false;
+            // Ad expiry owns refunds for an abandoned table. Recent heartbeats
+            // protect an occupied table even when no move updated lastActivity.
+            const seatedIds = room.status === 'WAITING' ? room.players.map(profile => profile.uid) : participantIds;
+            if (room.adCycle || seatedIds.some(id =>
+                (timestampToMillis(room.heartbeats?.[id]) ?? 0) >= cutoff)) return false;
+        }
         const userRefs = participantIds.map(uid => db.collection('users').doc(uid));
         const userSnapshots = await Promise.all(userRefs.map(ref => transaction.get(ref)));
 

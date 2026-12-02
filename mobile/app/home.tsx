@@ -34,6 +34,7 @@ import { useAppOpenAd, AdMobIds, isAdMobEnabled } from '../src/core/services/AdM
 import { USE_NEW_SIDEBAR } from '../src/core/config/navigation.config';
 import { getLeagueProgress, getMonthlyCochonsFromHistory } from '../src/core/leagueProgress';
 import { PremiumButton } from '../src/components/common/PremiumButton';
+import { usePremiumClock } from '../src/hooks/usePremiumClock';
 import { isPremiumActive, PremiumEntitlement, premiumService } from '../src/core/services/premium.service';
 import { perfMark, perfStart } from '../src/core/services/perf';
 import { CampaignBlockContext } from '../src/core/campaigns/CampaignBlockContext';
@@ -62,7 +63,9 @@ export default function HomeScreen() {
     const [premiumEntitlement, setPremiumEntitlement] = useState<PremiumEntitlement | null>(null);
     const [premiumStatusConfirmed, setPremiumStatusConfirmed] = useState(false);
     const [premiumStatusResolved, setPremiumStatusResolved] = useState(false);
-    const hasPremium = isPremiumActive(premiumEntitlement);
+
+    const { now: premiumNow, day: premiumDate } = usePremiumClock(premiumEntitlement?.expiresAt.getTime());
+    const hasPremium = isPremiumActive(premiumEntitlement, premiumNow);
     const canOfferPremiumTrial = premiumStatusConfirmed && !premiumEntitlement?.trialUsedAt;
     const premiumHomeText = hasPremium && premiumEntitlement
         ? `Jusqu’au ${new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }).format(premiumEntitlement.expiresAt)}`
@@ -73,7 +76,12 @@ export default function HomeScreen() {
     const { isLoaded: isAppOpenLoaded, isClosed: isAppOpenClosed, isShowing: isAppOpenShowing, error: appOpenError, load: loadAppOpen, show: showAppOpen } = useAppOpenAd(AdMobIds.APP_OPEN);
 
     const lowCoinsPromptShownRef = useRef(false);
-    const campaignEnabled = !!user && premiumStatusResolved && homePrepared && appOpenDone && !isAppOpenShowing && !globalCampaignBlock && !showHelp && !showDailyReward && !showLowCoinsPrompt;
+    const freeAccountConfirmed = premiumStatusConfirmed && !hasPremium;
+    const lowCoinsPromptVisible = showLowCoinsPrompt && freeAccountConfirmed && !showDailyReward;
+    useEffect(() => {
+        if (lowCoinsPromptVisible) lowCoinsPromptShownRef.current = true;
+    }, [lowCoinsPromptVisible]);
+    const campaignEnabled = !!user && premiumStatusResolved && homePrepared && appOpenDone && !isAppOpenShowing && !globalCampaignBlock && !showHelp && !showDailyReward && !lowCoinsPromptVisible;
     const { campaign, dismiss: dismissCampaign } = useCampaign('HOME', campaignEnabled);
 
     useEffect(() => {
@@ -100,18 +108,18 @@ export default function HomeScreen() {
             return () => {
                 active = false;
             };
-        }, [])
+        }, [premiumDate])
     );
 
     // Initialiser la pub d'ouverture d'app (une seule fois par session)
     useEffect(() => {
-        if (premiumStatusResolved && !hasPremium && user && Platform.OS !== 'web' && !hasShownAppOpenAd) {
+        if (freeAccountConfirmed && user && Platform.OS !== 'web' && !hasShownAppOpenAd) {
             loadAppOpen();
         }
-    }, [hasPremium, loadAppOpen, premiumStatusResolved, user]);
+    }, [freeAccountConfirmed, loadAppOpen, user]);
 
     useEffect(() => {
-        if (premiumStatusResolved && !hasPremium && user && isAppOpenLoaded && !hasShownAppOpenAd) {
+        if (freeAccountConfirmed && user && isAppOpenLoaded && !hasShownAppOpenAd) {
             hasShownAppOpenAd = true;
             try {
                 Promise.resolve(showAppOpen()).catch(error => { LogService.warn('Home', 'Pub indisponible.', error); setAppOpenDone(true); });
@@ -120,7 +128,7 @@ export default function HomeScreen() {
                 setAppOpenDone(true);
             }
         }
-    }, [hasPremium, isAppOpenLoaded, premiumStatusResolved, showAppOpen, user]);
+    }, [freeAccountConfirmed, isAppOpenLoaded, showAppOpen, user]);
 
     // Ref pour l'unsubscribe du listener Firestore — nettoyé au démontage du composant
     const economyListenerRef = useRef<(() => void) | null>(null);
@@ -199,6 +207,7 @@ export default function HomeScreen() {
         useCallback(() => {
             let cancelled = false;
             setHomePrepared(false);
+            setShowLowCoinsPrompt(false);
             const focusStartedAt = perfStart();
             const run = ++focusRunRef.current;
             perfMark('home.focus', { run });
@@ -237,7 +246,6 @@ export default function HomeScreen() {
                             && economy.coins <= LOW_COINS_PROMPT_THRESHOLD
                             && !lowCoinsPromptShownRef.current
                         ) {
-                            lowCoinsPromptShownRef.current = true;
                             setTimeout(() => {
                                 if (!cancelled) setShowLowCoinsPrompt(true);
                             }, 700);
@@ -571,7 +579,7 @@ export default function HomeScreen() {
 
             {/* Réserve basse : le bouton ouvre volontairement le flux vidéo unique de la boutique. */}
             <Modal
-                visible={showLowCoinsPrompt && !showDailyReward}
+                visible={lowCoinsPromptVisible}
                 transparent
                 animationType="fade"
                 onRequestClose={() => setShowLowCoinsPrompt(false)}

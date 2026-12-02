@@ -135,6 +135,20 @@ service cloud.firestore {
           after.players[count].get('isHost', false) == false;
       }
 
+      function isOwnQuickChatUpdate() {
+        let beforeChats = resource.data.get('quickChats', {});
+        let afterChats = request.resource.data.get('quickChats', {});
+        let message = afterChats.get(request.auth.uid, {});
+        return request.auth.uid in resource.data.playerIds &&
+          resource.data.status == 'PLAYING' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['quickChats']) &&
+          afterChats.diff(beforeChats).affectedKeys().hasOnly([request.auth.uid]) &&
+          message.keys().hasOnly(['content', 'timestamp', 'nonce']) &&
+          message.content is string && message.content.size() > 0 && message.content.size() <= 280 &&
+          message.timestamp is int &&
+          message.nonce is string && message.nonce.size() > 0 && message.nonce.size() <= 32;
+      }
+
       function respectsCoordinatorAuthority() {
         return resource.data.get('coordinatorVersion', 0) != 1 ||
           isCoordinatorLobbyStart() ||
@@ -166,9 +180,11 @@ service cloud.firestore {
             request.resource.data.players[0].uid == request.auth.uid &&
             hasValidInitialHeartbeat()));
 
+      allow update: if request.auth != null && isOwnQuickChatUpdate();
+
       // Un joueur ne peut mettre à jour que s'il est dans la room (ou s'y ajoute)
       allow update: if isRoomMember() && respectsCoordinatorAuthority() && respectsProtectedLobby() && hasValidPlayerCapacity() &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(serverMatchFields());
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(serverMatchFields().concat(['quickChats']));
 
       // Seul le créateur (host) peut supprimer la room, OU la room est vide (plus de joueurs)
       allow delete: if request.auth != null

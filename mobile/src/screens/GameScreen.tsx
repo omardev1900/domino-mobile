@@ -75,7 +75,8 @@ import { MatchReward, TableTier } from '../core/economy.types';
 import { TABLE_CONFIGS } from '../core/economy.constants';
 import { SkinConfig, StoreItem } from '../core/store.types';
 import { useInterstitialAd, TestIds, AdMobIds } from '../core/services/AdMobAdapter';
-import { isPremiumActive, premiumService } from '../core/services/premium.service';
+import { usePremiumClock } from '../hooks/usePremiumClock';
+import { isPremiumActive, PremiumEntitlement, premiumService } from '../core/services/premium.service';
 import { shouldShowMancheInterstitial, shouldShowLocalMatchEndInterstitial } from '../core/ads/matchRewardPolicy';
 import { rtdb, gameFunctions, readFirestoreWithTimeout } from '../core/services/firebase';
 import { ref as rtdbRef, onValue as rtdbOnValue } from 'firebase/database';
@@ -155,6 +156,8 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
         isStarting,
         setIsStarting,
         safeUpdateGameState,
+        refreshAfterAd,
+        resumedDuringAd,
         setGameState,
         setRoomData
     } = useGameSync({ gameId, localPlayerId, isSoloMode, signalPlayerOnline });
@@ -838,8 +841,11 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
     const [scoreOverlayPhase, setScoreOverlayPhase] = useState<'MANCHE_END' | 'MATCH_END' | null>(null);
     const [showMatchRewardModal, setShowMatchRewardModal] = useState(false);
     const [matchRewardAmount, setMatchRewardAmount] = useState(100);
-    const [hasPremium, setHasPremium] = useState(false);
-    const [premiumStatusResolved, setPremiumStatusResolved] = useState(false);
+    const [premiumEntitlement, setPremiumEntitlement] = useState<PremiumEntitlement | null>(null);
+    const { now: premiumNow, day: premiumDate } = usePremiumClock(premiumEntitlement?.expiresAt.getTime());
+    const hasPremium = isPremiumActive(premiumEntitlement, premiumNow);
+    const [premiumCheck, setPremiumCheck] = useState<'pending' | 'confirmed' | 'unavailable'>('pending');
+    const premiumStatusResolved = premiumCheck !== 'pending';
     const [trialEligible, setTrialEligible] = useState(false);
     const [showReplayPremiumOffer, setShowReplayPremiumOffer] = useState(false);
     const [showRoundResult, setShowRoundResult] = useState(false);
@@ -855,7 +861,8 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
         roundNumber: gameState?.roundNumber,
     });
     const [playersChat, setPlayersChat] = useState<{ [playerId: string]: string | null }>({});
-    const chatTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const chatTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+    const lastSeenChatNonces = useRef(new Map<string, string>());
     const lastChatTimeRef = useRef<number>(0);
     const gameStateRef = useRef<GameState | null>(null);
     const dispatchRef = useRef(dispatch);
@@ -865,31 +872,31 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
     const interstitialOnCloseRef = useRef<(() => void) | null>(null);
     const interstitialFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+    const freeAccountConfirmed = premiumCheck === 'confirmed' && !hasPremium
+        && !gameState?.players.some(player => player.id === localPlayerId && player.premiumActive === true);
+    const preloadLocalAd = freeAccountConfirmed && Platform.OS !== 'web'
+        && (isSoloMode || (!!roomData && roomData.status !== 'WAITING' && roomData.adPolicy !== 'SYNCHRONIZED'));
     useEffect(() => {
-        if (premiumStatusResolved && !hasPremium && Platform.OS !== 'web') {
+        if (preloadLocalAd) {
             loadAdMob();
         }
-    }, [hasPremium, loadAdMob, premiumStatusResolved]);
-
-    useEffect(() => {
-        let active = true;
-        premiumService.hasActiveAccess(persistenceUserId).then((activeAccess) => {
-            if (active) setHasPremium(activeAccess);
-        }).finally(() => {
-            if (active) setPremiumStatusResolved(true);
-        });
-        return () => { active = false; };
-    }, [persistenceUserId]);
+    }, [preloadLocalAd, loadAdMob]);
 
     useFocusEffect(useCallback(() => {
         let active = true;
-        premiumService.getEntitlement(persistenceUserId).then((entitlement) => {
-            if (active) { setHasPremium(isPremiumActive(entitlement)); setTrialEligible(!entitlement?.trialUsedAt); }
+        setPremiumCheck('pending');
+        setTrialEligible(false);
+        premiumService.getEntitlementForScreen(persistenceUserId).then(entitlement => {
+            if (!active) return;
+            setPremiumEntitlement(entitlement);
+            setTrialEligible(!entitlement?.trialUsedAt);
+            setPremiumCheck('confirmed');
+        }).catch(error => {
+            if (active) setPremiumCheck('unavailable');
+            LogService.warn('GameScreen', 'Impossible de confirmer le statut Premium.', error);
         });
-        return () => {
-            active = false;
-        };
-    }, [persistenceUserId]));
+        return () => { active = false; };
+    }, [persistenceUserId, premiumDate]));
 
     useEffect(() => {
         if (isAdMobClosed) {
@@ -901,22 +908,21 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
             interstitialOnCloseRef.current = null;
             isAdVisibleRef.current = false;
             setIsAdVisible(false);
-            if (premiumStatusResolved && !hasPremium && Platform.OS !== 'web') {
+            if (onClose && !isSoloMode) refreshAfterAd();
+            if (preloadLocalAd) {
                 loadAdMob();
             }
             onClose?.();
         }
-    }, [hasPremium, isAdMobClosed, loadAdMob, premiumStatusResolved]);
+    }, [isAdMobClosed, isSoloMode, loadAdMob, preloadLocalAd, refreshAfterAd]);
 
     const showFinalInterstitialBefore = useCallback((onContinue: () => void) => {
         const state = gameStateRef.current;
         const mixedTableParticipant = roomData?.adPolicy === 'NONE'
             && roomData.participantIds?.includes(localPlayerId);
-        const startedWithPremium = mixedTableParticipant
-            && state?.players.some(player => player.id === localPlayerId && player.premiumActive === true);
         if ((!isSoloMode && !mixedTableParticipant)
             || !shouldShowLocalMatchEndInterstitial(Platform.OS, state?.phase ?? null,
-                !premiumStatusResolved || hasPremium || !!startedWithPremium, isAdMobLoaded)) {
+                !freeAccountConfirmed, isAdMobLoaded)) {
             onContinue();
             return;
         }
@@ -946,7 +952,7 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
             LogService.error('GameScreen', 'Failed to show AdMob before final results', error);
             finish();
         }
-    }, [hasPremium, isAdMobLoaded, isSoloMode, localPlayerId, premiumStatusResolved, roomData?.adPolicy, roomData?.participantIds, showAdMob]);
+    }, [freeAccountConfirmed, isAdMobLoaded, isSoloMode, localPlayerId, roomData?.adPolicy, roomData?.participantIds, showAdMob]);
     const showFinalInterstitialBeforeRef = useRef(showFinalInterstitialBefore);
     useEffect(() => {
         showFinalInterstitialBeforeRef.current = showFinalInterstitialBefore;
@@ -1062,63 +1068,57 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
     }, [router]);
 
     // --- CHAT LOGIC ---
+    useEffect(() => {
+        const timers = chatTimers.current;
+        const seen = lastSeenChatNonces.current;
+        setPlayersChat({});
+        return () => {
+            timers.forEach(timer => clearTimeout(timer));
+            timers.clear();
+            seen.clear();
+        };
+    }, [gameId, roomData?.replaySessionId]);
+
+    const showChatBubble = useCallback((playerId: string, content: string, duration = 5000) => {
+        const previous = chatTimers.current.get(playerId);
+        if (previous !== undefined) clearTimeout(previous);
+        setPlayersChat(current => ({ ...current, [playerId]: content }));
+        chatTimers.current.set(playerId, setTimeout(() => {
+            chatTimers.current.delete(playerId);
+            setPlayersChat(current => ({ ...current, [playerId]: null }));
+        }, duration));
+    }, []);
+
     const triggerLocalChat = useCallback(async (content: string) => {
         if (!gameId || isSoloMode) {
-            // Local echo for solo
-            setPlayersChat(prev => ({ ...prev, [localPlayerId]: content }));
-            setTimeout(() => setPlayersChat(prev => ({ ...prev, [localPlayerId]: null })), 5000);
+            showChatBubble(localPlayerId, content);
             return;
         }
         const now = Date.now();
-        if (now - lastChatTimeRef.current < 2000) return; // Rate limit
+        if (now - lastChatTimeRef.current < 2000) return;
         lastChatTimeRef.current = now;
 
         try {
             await updatePlayerChat(gameId, localPlayerId, content);
-            setPlayersChat(prev => ({ ...prev, [localPlayerId]: content }));
-            setTimeout(() => {
-                setPlayersChat(prev => ({ ...prev, [localPlayerId]: null }));
-            }, 5000);
-        } catch (e) {
-            LogService.error('GameScreen', 'Chat error', e);
+            showChatBubble(localPlayerId, content);
+        } catch (error) {
+            LogService.warn('GameScreen', 'Chat message rejected.', error);
+            Alert.alert('Message non envoyé', 'Réessaie dans quelques instants.');
         }
-    }, [gameId, isSoloMode, localPlayerId]);
+    }, [gameId, isSoloMode, localPlayerId, showChatBubble]);
 
-    const triggerOpponentChat = useCallback((pId: string, content: string) => {
-        setPlayersChat(prev => ({ ...prev, [pId]: content }));
-        setTimeout(() => {
-            setPlayersChat(prev => ({ ...prev, [pId]: null }));
-        }, 5000);
-    }, []);
-
-    // Synchronise les messages chat des adversaires depuis Firebase
     useEffect(() => {
-        if (!roomData?.quickChats || isSoloMode) return;
-
-        if (isFirstChatLoad.current) {
-            // Premier chargement: on marque tous les messages actuels comme "vus" silencieusement
-            Object.entries(roomData.quickChats).forEach(([pId, chatData]) => {
-                if (chatData) {
-                    lastSeenChatNonces.current[pId] = chatData.nonce || String(chatData.timestamp);
-                }
-            });
-            isFirstChatLoad.current = false;
-            return;
+        if (isSoloMode || roomData?.status !== 'PLAYING' || !roomData.quickChats) return;
+        const now = getEstimatedPresenceServerNow() ?? Date.now();
+        for (const [playerId, message] of Object.entries(roomData.quickChats)) {
+            if (playerId === localPlayerId || !message?.content) continue;
+            const nonce = message.nonce || String(message.timestamp);
+            if (lastSeenChatNonces.current.get(playerId) === nonce) continue;
+            lastSeenChatNonces.current.set(playerId, nonce);
+            const remaining = 5000 - Math.max(0, now - message.timestamp);
+            if (remaining > 0) showChatBubble(playerId, message.content, remaining);
         }
-
-        Object.entries(roomData.quickChats).forEach(([pId, chatData]) => {
-            if (pId === localPlayerId) return;
-            if (!chatData?.content) return;
-
-            const currentNonce = chatData.nonce || String(chatData.timestamp);
-            const lastSeen = lastSeenChatNonces.current[pId];
-
-            if (currentNonce !== lastSeen) {
-                lastSeenChatNonces.current[pId] = currentNonce;
-                triggerOpponentChat(pId, chatData.content);
-            }
-        });
-    }, [roomData?.quickChats]);
+    }, [gameId, isSoloMode, localPlayerId, roomData?.quickChats, roomData?.replaySessionId, roomData?.status, showChatBubble]);
 
     // Badge Boudé local : se reset dès que turnId change pour éviter la persistance
     // en multi quand Firestore tarde à propager boudePlayerId = null.
@@ -1143,8 +1143,6 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
 
     const rootRef = useRef<View>(null);
     const processedBotTurnRef = useRef<string | null>(null);
-    const lastSeenChatNonces = useRef<{ [playerId: string]: string }>({});
-    const isFirstChatLoad = useRef<boolean>(true);
     const roundResultTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingRoundResultTransition = useRef<(() => void) | null>(null);
     const dismissedMatchResultKeyRef = useRef<string | null>(null);
@@ -1204,7 +1202,8 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
     const canShowInterstitial = !showRoundResult && (
         roundResultSnapshot?.phase === 'MANCHE_END' || scoreOverlayPhase === 'MATCH_END'
     );
-    const localAdPending = useMultiplayerAdCycle(roomData, localPlayerId, canShowInterstitial);
+    const localAdPending = useMultiplayerAdCycle(roomData, localPlayerId, canShowInterstitial,
+        freeAccountConfirmed, refreshAfterAd);
     const finalCycleOpen = roomData?.adCycle?.kind === 'FINAL';
     const finalAdPending = roomData?.adPolicy === 'SYNCHRONIZED' && gameState?.phase === 'MATCH_END'
         && (!roomData.finalization || (finalCycleOpen && localAdPending));
@@ -1868,7 +1867,7 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
     // Laisser les scores lisibles avant d'afficher le cadeau de fin de match.
     // Uniquement en mode SOLO — en multi la pub interstitielle AdMob est déjà gérée ailleurs.
     useEffect(() => {
-        if (premiumStatusResolved && !hasPremium && shouldOfferMatchAdReward(Platform.OS, isSoloMode, scoreOverlayPhase)) {
+        if (freeAccountConfirmed && shouldOfferMatchAdReward(Platform.OS, isSoloMode, scoreOverlayPhase)) {
             setMatchRewardAmount(100);
             const timer = setTimeout(() => {
                 setShowMatchRewardModal(true);
@@ -1877,7 +1876,7 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
         } else {
             setShowMatchRewardModal(false);
         }
-    }, [hasPremium, isSoloMode, premiumStatusResolved, scoreOverlayPhase]);
+    }, [freeAccountConfirmed, isSoloMode, scoreOverlayPhase]);
 
 
     // Compatibilite legacy : l'ancien reset par l'hote renvoie les invites a l'accueil.
@@ -1942,8 +1941,6 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
         }
 
         // Multiplayer loading...
-        // useGameSync handles the subscription internally now, but if we need a custom one for chat:
-        // Actually, triggerOpponentChat logic can be moved into useGameSync or a dedicated effect here
     }, [gameId, gameState, isSoloMode]);
 
     const forcedOpeningDominoId = useMemo(() => {
@@ -2254,78 +2251,18 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
     // quand le resync serveur re-livrait PARTIE_END/MANCHE_END et re-déclenchait les timers.
     // La clé est remise à null quand la phase passe à PLAYING (round suivant démarré).
     const lastNextRoundKeyRef = useRef<string | null>(null);
-    const mancheAdShownKeyRef = useRef<string | null>(null);
     useEffect(() => {
         if (gameState?.phase === 'PLAYING') {
             lastNextRoundKeyRef.current = null;
-            mancheAdShownKeyRef.current = null;
         }
     }, [gameState?.phase]);
-
-    // Les salles multi coordonnées avancent automatiquement côté serveur après
-    // MANCHE_END. Il ne faut donc pas attendre le bouton de MancheEndFlow :
-    // CHIRÉ et les écrans de résultat sans score passeraient sinon directement
-    // à la manche suivante sans afficher la pub prévue.
-    useEffect(() => {
-        if (!usesSystemCoordinator || !gameState || roomData?.adPolicy) return;
-        const allHumanPlayersFree = gameState.players
-            .filter(player => player.status !== 'BOT')
-            .every(player => player.premiumActive !== true);
-        if (!shouldShowMancheInterstitial(
-            Platform.OS,
-            isSoloMode,
-            gameState?.phase ?? null,
-            gameState?.mancheNumber,
-            !premiumStatusResolved || hasPremium,
-            isAdMobLoaded,
-            allHumanPlayersFree,
-        )) return;
-
-        const adKey = `${gameState.gameId}:${gameState.mancheNumber}`;
-        if (mancheAdShownKeyRef.current === adKey) return;
-        mancheAdShownKeyRef.current = adKey;
-
-        const finishMancheAd = () => {
-            if (interstitialFallbackRef.current) {
-                clearTimeout(interstitialFallbackRef.current);
-                interstitialFallbackRef.current = null;
-            }
-            interstitialOnCloseRef.current = null;
-            isAdVisibleRef.current = false;
-            setIsAdVisible(false);
-        };
-
-        interstitialOnCloseRef.current = finishMancheAd;
-        isAdVisibleRef.current = true;
-        setIsAdVisible(true);
-        interstitialFallbackRef.current = setTimeout(() => {
-            LogService.warn('GameScreen', 'AdMob fallback timeout before coordinated manche continuation');
-            finishMancheAd();
-        }, MATCH_EXIT_AD_FALLBACK_MS);
-
-        try {
-            showAdMob();
-        } catch (error) {
-            LogService.error('GameScreen', 'Failed to show AdMob before coordinated manche continuation', error);
-            finishMancheAd();
-        }
-    }, [gameState?.gameId, gameState?.mancheNumber, gameState?.phase, gameState?.players, hasPremium, isAdMobLoaded, premiumStatusResolved, showAdMob, usesSystemCoordinator, roomData?.adPolicy]);
 
     const interceptOverlayContinue = useCallback(() => {
         // La navigation définitive quand l'overlay (qui gère déjà Scores / Historique / Gains) est fermé.
         setScoreOverlayPhase(null);
-        const allMultiplayerPlayersFree = !isSoloMode
-            && !!gameState?.players
-                .filter(player => player.status !== 'BOT')
-                .every(player => player.premiumActive !== true);
-        const shouldShowMancheAd = !roomData?.adPolicy && shouldShowMancheInterstitial(
-            Platform.OS,
-            isSoloMode,
-            gameState?.phase ?? null,
-            gameState?.mancheNumber,
-            !premiumStatusResolved || hasPremium,
-            isAdMobLoaded,
-            allMultiplayerPlayersFree,
+        const shouldShowMancheAd = shouldShowMancheInterstitial(
+            Platform.OS, isSoloMode, gameState?.phase ?? null, gameState?.mancheNumber,
+            !freeAccountConfirmed, isAdMobLoaded,
         );
         if (shouldShowMancheAd) {
             const continueSolo = () => {
@@ -2356,7 +2293,7 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
         if (gameState?.phase === 'MATCH_END') {
             // La publicité ne doit jamais recouvrir le dernier domino ni les scores.
             // Elle est différée au geste explicite de sortie du joueur.
-            if (roomData?.adPolicy || !premiumStatusResolved || hasPremium || isSoloMode || Platform.OS === 'web' || !isAdMobLoaded) {
+            if (roomData?.adPolicy || !freeAccountConfirmed || isSoloMode || Platform.OS === 'web' || !isAdMobLoaded) {
                 handleLeaveRoom();
                 return;
             }
@@ -2402,7 +2339,7 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
             }
             handleOverlayContinue(); // Continue vers la prochaine manche
         }
-    }, [gameState?.phase, gameState?.mancheNumber, gameState?.roundNumber, hasPremium, isSoloMode, usesSystemCoordinator, handleLeaveRoom, handleOverlayContinue, isAdMobLoaded, premiumStatusResolved, showAdMob, roomData?.adPolicy]);
+    }, [gameState?.phase, gameState?.mancheNumber, gameState?.roundNumber, freeAccountConfirmed, isSoloMode, usesSystemCoordinator, handleLeaveRoom, handleOverlayContinue, isAdMobLoaded, showAdMob, roomData?.adPolicy]);
 
 
 
@@ -2553,9 +2490,10 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
                     </View>
                 )}
 
-                {debitFeedback && (
+                {(resumedDuringAd || debitFeedback) && (
                     <Animated.View
-                        key="debit-feedback"
+                        pointerEvents="none"
+                        accessibilityLiveRegion="polite"
                         entering={FadeInUp}
                         exiting={FadeOut}
                         style={{
@@ -2571,7 +2509,7 @@ export default function GameScreen({ gameId, userId, authUid, mode, difficulty, 
                             borderColor: '#FFD700',
                         }}
                     >
-                        <Text style={{ color: '#FFD700', fontWeight: 'bold', fontSize: 18 }}>{debitFeedback}</Text>
+                        <Text style={{ color: '#FFD700', fontWeight: 'bold', fontSize: 18 }}>{resumedDuringAd ? 'La partie a déjà commencé. Table actualisée.' : debitFeedback}</Text>
                     </Animated.View>
                 )}
 

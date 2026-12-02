@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { usePremiumClock } from '../src/hooks/usePremiumClock';
 import { isPremiumActive, PremiumEntitlement, premiumService } from '../src/core/services/premium.service';
 import { economyService } from '../src/core/services/economy.service';
 import { authService } from '../src/core/services/auth.service';
@@ -82,10 +83,11 @@ function PremiumCelebration({ expiresAt, bonusCoins = 0, isRenewal = false, onCo
 
 export default function PremiumScreen() {
     const router = useRouter();
-    const { openCode } = useLocalSearchParams<{ openCode?: string }>();
+    const { openCode, refreshStatus } = useLocalSearchParams<{ openCode?: string; refreshStatus?: string }>();
     const { width } = useWindowDimensions();
     const cardWidth = Math.min(330, Math.max(245, width * 0.76));
     const [entitlement, setEntitlement] = useState<PremiumEntitlement | null>(null);
+    const { now: premiumNow, day: premiumDate } = usePremiumClock(entitlement?.expiresAt.getTime());
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState(false);
     const [isAdmin, setIsAdmin] = useState(false);
@@ -96,9 +98,10 @@ export default function PremiumScreen() {
     const [showTrialConfirmation, setShowTrialConfirmation] = useState(false);
     const [celebration, setCelebration] = useState<{ expiresAt: Date; bonusCoins: number; isRenewal: boolean } | null>(null);
     const focusRunRef = useRef(0);
+    const lastRefreshSignal = useRef<string | undefined>(undefined);
     const lastPaintedRunRef = useRef(0);
 
-    const refresh = useCallback(async () => {
+    const refresh = useCallback(async (force = false) => {
         const run = ++focusRunRef.current;
         const startedAt = perfStart();
         perfMark('premium.focus', { run });
@@ -110,7 +113,7 @@ export default function PremiumScreen() {
         }).catch(error => LogService.warn('Premium', 'Vérification administrateur impossible.', error));
         let nextEntitlement: PremiumEntitlement | null;
         try {
-            nextEntitlement = await premiumService.getEntitlementForScreen();
+            nextEntitlement = await premiumService.getEntitlementForScreen(undefined, { force });
         } catch (error) {
             if (focusRunRef.current !== run) return;
             LogService.warn('Premium', 'Chargement du statut Premium impossible.', error);
@@ -133,7 +136,11 @@ export default function PremiumScreen() {
         });
     }, []);
 
-    useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
+    useFocusEffect(useCallback(() => {
+        const force = Boolean(refreshStatus && refreshStatus !== lastRefreshSignal.current);
+        if (force) lastRefreshSignal.current = refreshStatus;
+        void refresh(force);
+    }, [premiumDate, refresh, refreshStatus]));
 
     useEffect(() => {
         if (openCode === 'true') setShowCodeModal(true);
@@ -143,8 +150,8 @@ export default function PremiumScreen() {
         setProcessing('trial');
         try {
             const result = await premiumService.activateTrial();
-            setEntitlement(await premiumService.getEntitlement());
-            setCelebration({ expiresAt: new Date(result.expiresAt), bonusCoins: 0, isRenewal: false });
+            setEntitlement(result.entitlement);
+            setCelebration({ expiresAt: result.entitlement.expiresAt, bonusCoins: 0, isRenewal: false });
         } catch (error) {
             LogService.warn('Premium', 'Activation de l’essai refusée.', error);
             Alert.alert('Essai indisponible', friendlyError(error));
@@ -183,17 +190,7 @@ export default function PremiumScreen() {
             const result = await premiumService.redeemCode(code);
             setCode('');
             setShowCodeModal(false);
-            // La Function est la source d'autorité et vient de confirmer l'activation.
-            // Ne pas attendre une seconde lecture Firestore : sur réseau dégradé elle
-            // peut arriver tardivement, laissant le joueur croire que rien ne s'est passé.
-            setEntitlement(previous => ({
-                source: 'PROMO_CODE',
-                expiresAt: new Date(result.expiresAt),
-                ...(previous?.trialUsedAt ? { trialUsedAt: previous.trialUsedAt } : {}),
-            }));
-            void premiumService.getEntitlement().then(serverEntitlement => {
-                if (serverEntitlement) setEntitlement(serverEntitlement);
-            });
+            setEntitlement(result.entitlement);
             const currentUser = await authService.getCurrentUser();
             setCelebration({
                 expiresAt: new Date(result.expiresAt),
@@ -216,7 +213,7 @@ export default function PremiumScreen() {
         }
     };
 
-    const premiumActive = isPremiumActive(entitlement);
+    const premiumActive = isPremiumActive(entitlement, premiumNow);
     const trialAlreadyUsed = Boolean(entitlement?.trialUsedAt);
     const globalCampaignBlock = useContext(CampaignBlockContext);
     const campaignEnabled = !loading && !loadError && !globalCampaignBlock && !showCodeModal && !showReplays && !showTrialConfirmation && !celebration && !processing;
@@ -262,6 +259,9 @@ export default function PremiumScreen() {
                     void storeService.getInventory().then(inventory => router.push((inventory.ownedItems.includes('skin_premium_atelier') ? '/premium-workshop' : '/store?tab=WORKSHOP') as never)).catch(() => router.push('/store?tab=WORKSHOP' as never));
                 }} onTraining={() => router.push('/training?tab=PRACTICE' as never)} />}
 
+                <TouchableOpacity accessibilityRole="button" onPress={() => void refresh(true)} disabled={processing !== null}>
+                    <Text style={styles.adminLink}>Actualiser mon statut</Text>
+                </TouchableOpacity>
                 {isAdmin && <TouchableOpacity onPress={() => router.push('/premium-codes' as never)}><Text style={styles.adminLink}>Gérer les codes Premium</Text></TouchableOpacity>}
                 </>}
             </ScrollView>

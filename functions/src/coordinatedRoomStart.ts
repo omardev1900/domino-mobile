@@ -121,7 +121,7 @@ export const createStartCoordinatedRoom = (db: admin.firestore.Firestore) =>
         if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Connexion requise.');
         const input = schema.safeParse(raw);
         if (!input.success) throw new functions.https.HttpsError('invalid-argument', 'Lancement invalide.');
-        return startCoordinatedRoom(db, context.auth.uid, input.data, process.env.MULTIPLAYER_AD_SYNC_ENABLED === 'true')
+        return startCoordinatedRoom(db, context.auth.uid, input.data, (process.env.MULTIPLAYER_AD_SYNC_ENABLED ?? 'true') === 'true')
             .then(result => {
                 if (!result.started) LogService.warn('CoordinatedRoomStart', 'Multiplayer launch refused.', {
                     roomId: input.data.roomId,

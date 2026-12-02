@@ -18,7 +18,9 @@ import { TableTier } from '../src/core/economy.types';
 import { EconomyHeader } from '../src/components/EconomyHeader';
 import { BotDifficulty, getFloorLevel, isLevelAllowed } from '../src/core/services/bot.service';
 import { useInterstitialAd, AdMobIds } from '../src/core/services/AdMobAdapter';
-import { premiumService } from '../src/core/services/premium.service';
+import { LogService } from '../src/core/services/LogService';
+import { usePremiumClock } from '../src/hooks/usePremiumClock';
+import { isPremiumActive, PremiumEntitlement, premiumService } from '../src/core/services/premium.service';
 import { httpsCallable } from 'firebase/functions';
 import { gameFunctions } from '../src/core/services/firebase';
 import { readConfirmedReplayBalance } from '../src/core/services/replayBalance';
@@ -63,7 +65,9 @@ export default function SoloScreen() {
     const [debitFeedback, setDebitFeedback] = useState<string | null>(null);
     const [uiStep, setUiStep] = useState<'MODE' | 'CONFIG'>('MODE');
     const [pendingGameStart, setPendingGameStart] = useState(false);
-    const [hasPremium, setHasPremium] = useState(false);
+    const [premiumEntitlement, setPremiumEntitlement] = useState<PremiumEntitlement | null>(null);
+    const { now: premiumNow, day: premiumDate } = usePremiumClock(premiumEntitlement?.expiresAt.getTime());
+    const hasPremium = isPremiumActive(premiumEntitlement, premiumNow);
     const [premiumStatusResolved, setPremiumStatusResolved] = useState(false);
     const launchLock = useRef(false);
 
@@ -95,12 +99,18 @@ export default function SoloScreen() {
 
     useFocusEffect(
         React.useCallback(() => {
+            let active = true;
+            setPremiumStatusResolved(false);
             authService.getCurrentUser().then(u => {
+                if (!active) return;
                 setUser(u);
-                setPremiumStatusResolved(false);
-                premiumService.hasActiveAccess(u?.uid).then(setHasPremium).finally(() => {
-                    setPremiumStatusResolved(true);
-                });
+                if (u?.uid) {
+                    premiumService.getEntitlementForScreen(u.uid).then(entitlement => {
+                        if (!active) return;
+                        setPremiumEntitlement(entitlement);
+                        setPremiumStatusResolved(true);
+                    }).catch(error => LogService.warn('Solo', 'Impossible de confirmer le statut Premium.', error));
+                }
                 // Charger le grade du joueur pour calculer le plancher de difficulté
                 economyService.getEconomy().then(eco => {
                     const grade = eco?.leagueGrade ?? null;
@@ -109,8 +119,8 @@ export default function SoloScreen() {
                 }).catch(() => {});
             });
             setEconomyRefresh(v => v + 1);
-
-        }, [])
+            return () => { active = false; };
+        }, [premiumDate])
     );
 
     const handleGoHome = () => {

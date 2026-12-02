@@ -1,4 +1,5 @@
 import React from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import { act, render, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import GameScreen from '../GameScreen';
@@ -200,6 +201,8 @@ jest.mock('../../hooks/game/useGameSync', () => ({
         safeUpdateGameState: jest.fn().mockResolvedValue(undefined),
         setGameState: mockSetGameState,
         setRoomData: jest.fn(),
+        refreshAfterAd: jest.fn(),
+        resumedDuringAd: false,
     }),
 }));
 
@@ -376,6 +379,8 @@ describe('GameScreen grade-up flow', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        jest.mocked(useFocusEffect).mockImplementation(effect => React.useEffect(effect, [effect]));
+        jest.spyOn(premiumService, 'getEntitlementForScreen').mockResolvedValue(null);
         mockNeedsSoloStart = false;
         mockDispatch.mockImplementation(async () => ({
             status: 'applied',
@@ -543,6 +548,30 @@ describe('GameScreen grade-up flow', () => {
             expect(lastCall.reward.gradeUp).toBe(true);
             expect(lastCall.reward.newGrade).toBe('DEBUTANT');
         });
+    });
+
+    it('affiche le premier message rapide reçu quand le tchat était vide', async () => {
+        mockCurrentGameState = { ...mockCurrentGameState, phase: 'PLAYING' };
+        mockRoomData = {
+            roomId: 'game-123',
+            status: 'PLAYING',
+            createdBy: 'p1',
+            players: [{ uid: 'p1', isHost: true }, { uid: 'p2' }],
+            gameState: mockCurrentGameState,
+            coordinatorVersion: 1,
+        };
+        const screen = <GameScreen gameId="game-123" userId="p1" mode="multiplayer"
+            gameMode="MANCHE" winningCondition={3} turnDuration={15} startingHandSize={7} />;
+        const view = render(screen);
+        await act(async () => {
+            mockRoomData = { ...mockRoomData, quickChats: {
+                p2: { content: 'Bien joué !', timestamp: Date.now(), nonce: 'first' },
+            } };
+            view.rerender(React.cloneElement(screen));
+        });
+        expect(mockPlayerArea).toHaveBeenLastCalledWith(expect.objectContaining({
+            playersChat: { p2: 'Bien joué !' },
+        }));
     });
 
     it('utilise la recompense finalisee par le coordinateur sans recredit client', async () => {
@@ -818,6 +847,7 @@ describe('GameScreen grade-up flow', () => {
         { profile: 'joueur gratuit en solo', mode: 'solo', startedPremium: false, hasAccess: false, loaded: true, showsAd: true },
         { profile: 'joueur gratuit à une table mixte', mode: 'multiplayer', startedPremium: false, hasAccess: false, loaded: true, showsAd: true },
         { profile: 'joueur Premium à une table mixte', mode: 'multiplayer', startedPremium: true, hasAccess: false, loaded: true, showsAd: false },
+        { profile: 'statut gratuit non confirmé à cause du réseau', mode: 'solo', startedPremium: false, hasAccess: null, loaded: true, showsAd: false },
         { profile: 'joueur devenu Premium en cours de match', mode: 'multiplayer', startedPremium: false, hasAccess: true, loaded: true, showsAd: false },
         { profile: 'joueur gratuit sans pub disponible', mode: 'multiplayer', startedPremium: false, hasAccess: false, loaded: false, showsAd: false },
     ] as const)('gère la pub avant les scores pour $profile', async ({ mode, startedPremium, hasAccess, loaded, showsAd }) => {
@@ -841,7 +871,9 @@ describe('GameScreen grade-up flow', () => {
         const adHook = jest.spyOn(AdMobAdapter, 'useInterstitialAd').mockImplementation(() => ({
             ...adState, isOpened: false, isShowing: false, isClicked: false, show, load,
         }));
-        const premium = jest.spyOn(premiumService, 'hasActiveAccess').mockResolvedValue(hasAccess);
+        const premium = jest.spyOn(premiumService, 'getEntitlementForScreen');
+        if (hasAccess === null) premium.mockRejectedValue(new Error('Réseau indisponible'));
+        else premium.mockResolvedValue(hasAccess ? { expiresAt: new Date(Date.now() + 259_200_000), source: 'TRIAL' } : null);
         const screen = () => <GameScreen gameId="game-123" userId="p1" mode={mode} />;
         const view = render(screen());
         try {

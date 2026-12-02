@@ -8,6 +8,7 @@ import { isFreshPresenceLease } from './presenceCoordinator';
 import { prepareRoomBuyIn } from './coordinatedRoomBuyIn';
 import { getReplaySessionId, recordReplayTransition } from './replayCapture';
 
+const MANCHES_BETWEEN_ADS = 3;
 const AD_WINDOW_MS = 75_000;
 const RECONNECT_WINDOW_MS = 45_000;
 
@@ -18,7 +19,7 @@ export function makeAdCycle(
     now: number,
 ): MultiplayerAdCycle {
     return {
-        id: [session, kind, state.mancheNumber, state.roundNumber, state.stateVersion].join(':'),
+        id: [session, kind, state.mancheNumber].join(':'),
         kind,
         confirmedPlayerIds: [],
         deadline: now + AD_WINDOW_MS,
@@ -29,7 +30,32 @@ export function makeAdCycle(
 export function needsIntermission(room: GameRoom): boolean {
     const state = room.gameState;
     return room.adPolicy === 'SYNCHRONIZED'
-        && state?.phase === 'MANCHE_END' && state.mancheNumber > 0 && state.mancheNumber % 3 === 0;
+        && state?.phase === 'MANCHE_END' && state.mancheNumber > 0 && state.mancheNumber % MANCHES_BETWEEN_ADS === 0;
+}
+
+// A participant already absent when the break began cannot hold up the table.
+function adReadiness(room: GameRoom, cycle: MultiplayerAdCycle, now: number, confirmingUid?: string) {
+    const remaining = (room.gameState?.players ?? []).filter(player =>
+        player.status !== 'BOT' && player.status !== 'SURRENDERED');
+    const present = remaining.filter(player =>
+        player.id === confirmingUid || isFreshPresenceLease(room, player.id, now));
+    const presentIds = new Set(present.map(player => player.id));
+    const required = remaining.filter(player => presentIds.has(player.id)
+        || (!cycle.reconnecting && now < cycle.deadline
+            && isFreshPresenceLease(room, player.id, cycle.deadline - AD_WINDOW_MS)));
+    return {
+        remaining,
+        presentIds,
+        ready: presentIds.size > 0 && required.every(player =>
+            player.id === confirmingUid || cycle.confirmedPlayerIds.includes(player.id)),
+    };
+}
+
+export function shouldRecheckAdCycle(room: GameRoom, now = Date.now()): boolean {
+    const cycle = room.adCycle;
+    if (!cycle || cycle.kind === 'FINAL') return false;
+    const readiness = adReadiness(room, cycle, now);
+    return readiness.ready || !readiness.remaining.length || now >= cycle.deadline;
 }
 
 export async function advanceAdCycle(
@@ -47,33 +73,33 @@ export async function advanceAdCycle(
         if (!cycle || cycle.id !== cycleId) return;
         if (cycle.kind === 'FINAL' ? room.status !== 'FINISHED' : room.status !== 'PLAYING') return;
         const now = clock();
-        const participants = room.participantIds ?? [];
-        const humans = cycle.kind === 'FINAL'
-            ? participants.filter(id => room.gameState?.players.some(player => player.id === id && player.status !== 'SURRENDERED'))
-            : participants;
-        if (uid && !humans.includes(uid)) return;
+        const { remaining, presentIds, ready } = adReadiness(room, cycle, now, uid);
+        if (uid && !remaining.some(player => player.id === uid)) return;
 
         const expired = now >= cycle.deadline;
-        const canConfirm = uid && (!expired || (!cycle.reconnecting && cycle.kind !== 'FINAL'));
-        const confirmed = canConfirm && !cycle.confirmedPlayerIds.includes(uid)
+        const confirmed = uid && !cycle.confirmedPlayerIds.includes(uid)
             ? [...cycle.confirmedPlayerIds, uid] : cycle.confirmedPlayerIds;
-        const everyoneReady = humans.every(id => confirmed.includes(id));
 
-        if (cycle.kind === 'FINAL' && (everyoneReady || expired)) {
+        if (uid && cycle.kind !== 'FINAL' && confirmed !== cycle.confirmedPlayerIds) {
+            // An authenticated acknowledgement is fresh presence even if the
+            // foreground heartbeat from the same phone is still in flight.
+            tx.update(ref, new admin.firestore.FieldPath('heartbeats', uid), admin.firestore.Timestamp.fromMillis(now));
+        }
+        if (cycle.kind === 'FINAL' && (expired || remaining.every(player => confirmed.includes(player.id)))) {
             tx.update(ref, { adCycle: null });
             return 'final_revealed';
         }
-        if (cycle.kind !== 'FINAL' && everyoneReady && !expired
-            && humans.every(id => room.gameState?.players.some(player => player.id === id && player.status !== 'SURRENDERED')
-                && isFreshPresenceLease(room, id, now))) {
+        if (cycle.kind !== 'FINAL' && ready) {
             const state = room.gameState;
             const decision = cycle.kind === 'INTERMISSION' ? computeCoordinatorDecision(state) : null;
             if (cycle.kind === 'INTERMISSION' && decision?.kind !== 'ADVANCE') return;
             const playable = decision?.kind === 'ADVANCE' ? decision.nextState : state;
             const nextState: GameState = {
                 ...playable,
-                players: playable.players.map(player => player.status === 'DISCONNECTED' && humans.includes(player.id)
-                    ? { ...player, status: 'HUMAN' } : player),
+                players: playable.players.map(player => {
+                    if (!remaining.some(seat => seat.id === player.id)) return player;
+                    return { ...player, status: presentIds.has(player.id) ? 'HUMAN' : 'DISCONNECTED' };
+                }),
                 phase: 'PLAYING',
                 lastActionTimestamp: now,
             };
@@ -83,17 +109,11 @@ export async function advanceAdCycle(
             tx.update(ref, { adCycle: null, gameState: withoutUndefined(nextState), lastActivity: now });
             return cycle.reconnecting ? 'resumed' : 'advanced';
         }
-        const someoneLeft = cycle.kind !== 'FINAL' && room.gameState.players
-            .some(player => humans.includes(player.id) && player.status === 'SURRENDERED');
-        if (!someoneLeft && expired && !cycle.reconnecting) {
-            tx.update(ref, {
-                adCycle: { ...cycle, confirmedPlayerIds: confirmed, reconnecting: true, deadline: now + RECONNECT_WINDOW_MS },
-                lastActivity: now,
-            });
-            return 'reconnecting';
-        }
-        if (someoneLeft || (expired && cycle.reconnecting)) {
-            const refund = await prepareRoomBuyIn(db, tx, roomId, room.replaySessionId, humans, room.managedBuyIn ?? 0, 'refund', now);
+        const empty = presentIds.size === 0;
+        if (cycle.kind !== 'FINAL' && (!remaining.length || (empty && expired && cycle.reconnecting))) {
+            const participants = room.participantIds ?? room.gameState.players
+                .filter(player => player.status !== 'BOT').map(player => player.id);
+            const refund = await prepareRoomBuyIn(db, tx, roomId, room.replaySessionId, participants, room.managedBuyIn ?? 0, 'refund', now);
             if (refund.blocked) throw new Error('Unable to refund cancelled multiplayer match.');
             refund.apply();
             const replayId = getReplaySessionId(roomId, room);
@@ -108,6 +128,15 @@ export async function advanceAdCycle(
                 lastActivity: now,
             });
             return 'cancelled';
+        }
+        if (expired) {
+            // A connected player still watching must be allowed to finish, including
+            // after the reconnect deadline. A late confirmation is accepted above.
+            tx.update(ref, {
+                adCycle: { ...cycle, confirmedPlayerIds: confirmed, reconnecting: true, deadline: now + RECONNECT_WINDOW_MS },
+                lastActivity: now,
+            });
+            return 'reconnecting';
         }
         if (confirmed !== cycle.confirmedPlayerIds) {
             tx.update(ref, { 'adCycle.confirmedPlayerIds': confirmed });

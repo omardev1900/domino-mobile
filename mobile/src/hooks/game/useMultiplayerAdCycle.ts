@@ -9,79 +9,119 @@ import { createMultiplayerInterstitial } from '../../core/services/multiplayerIn
 
 type Interstitial = ReturnType<typeof createMultiplayerInterstitial>;
 
-export function useMultiplayerAdCycle(room: GameRoom | null, uid: string, showAfterResult: boolean) {
+// Native playback survives a screen remount. A second mount must await the
+// same close event before either instance can acknowledge this cycle.
+let lastAttempt: { key: string; finished: Promise<boolean> } | undefined;
+
+let activePlayback: Promise<boolean> | undefined;
+
+function attemptCycle(key: string, ad: Interstitial, skipReason?: string): Promise<boolean> {
+    if (lastAttempt?.key === key) return lastAttempt.finished;
+    if (activePlayback) {
+        // A late close may straddle a room change. The new cycle also waits
+        // until the native screen is actually dismissed.
+        LogService.debug('MultiplayerAdCycle', 'skipped', { key, reason: 'already_showing' });
+        lastAttempt = { key, finished: activePlayback };
+        return activePlayback;
+    }
+    const finished = new Promise<boolean>(resolve => {
+        if (skipReason || !ad?.loaded) {
+            LogService.debug('MultiplayerAdCycle', 'skipped', { key, reason: skipReason ?? 'not_ready' });
+            resolve(false);
+            return;
+        }
+        let opened = false;
+        const failed = (error: unknown) => {
+            if (opened) return;
+            unsubscribe();
+            LogService.debug('MultiplayerAdCycle', 'skipped', { key, reason: 'show_failed', error });
+            resolve(false);
+        };
+        const unsubscribe = ad.subscribe({
+            opened: () => {
+                opened = true;
+                LogService.debug('MultiplayerAdCycle', 'shown', { key });
+            },
+            closed: () => {
+                unsubscribe();
+                resolve(true);
+            },
+            error: failed,
+        });
+        try {
+            void ad.show().catch(failed);
+        } catch (error) {
+            failed(error);
+        }
+    });
+    if (!skipReason && ad) {
+        activePlayback = finished;
+        void finished.then(() => { activePlayback = undefined; });
+    }
+    lastAttempt = { key, finished };
+    return finished;
+}
+
+export function useMultiplayerAdCycle(room: GameRoom | null, uid: string, showAfterResult: boolean,
+    freeAccount: boolean, refreshAfterAd: () => void) {
     const [foreground, setForeground] = useState(AppState.currentState === 'active');
     const [completedId, setCompletedId] = useState<string>();
+    const refreshPending = useRef(false);
     const adRef = useRef<Interstitial>(null);
     const attempted = useRef<string | undefined>(undefined);
-    const showing = useRef<string | undefined>(undefined);
-    const opened = useRef(false);
     const cycle = room?.adCycle;
     const capable = room?.players.some(profile => profile.uid === uid && profile.multiplayerAdVersion === 1);
+    const shouldPreload = capable && freeAccount && (room?.status === 'WAITING' || room?.adPolicy === 'SYNCHRONIZED');
     const roomId = room?.roomId;
-    const eligible = !!cycle && room?.participantIds?.includes(uid) && !cycle.confirmedPlayerIds.includes(uid);
+    const eligible = !!cycle && room?.adPolicy === 'SYNCHRONIZED'
+        && room.participantIds?.includes(uid) && !cycle.confirmedPlayerIds.includes(uid);
 
     useEffect(() => {
-        if (!capable) return;
         setForeground(AppState.currentState === 'active');
         const listener = AppState.addEventListener('change', state => setForeground(state === 'active'));
         return () => listener.remove();
-    }, [capable]);
+    }, []);
 
     useEffect(() => {
-        if (!capable) return;
-        const ad = createMultiplayerInterstitial();
-        if (!ad) return;
-        adRef.current = ad;
-        const complete = () => {
-            const id = showing.current;
-            if (!id) return;
-            showing.current = undefined;
-            opened.current = false;
-            setCompletedId(id);
-            ad.load();
-        };
-        const unsubscribe = ad.subscribe({
-            opened: () => { opened.current = true; },
-            closed: complete,
-            error: error => {
-                if (!showing.current || opened.current) return;
-                LogService.warn('MultiplayerAdCycle', 'Interstitial failed before opening.', error);
-                complete();
-            },
-        });
-        ad.load();
-        return () => {
-            unsubscribe();
-            adRef.current = null;
-        };
-    }, [capable]);
+        if (!shouldPreload) return;
+        adRef.current = createMultiplayerInterstitial();
+        if (!activePlayback) adRef.current?.load();
+        return () => { adRef.current = null; };
+    }, [shouldPreload, room?.gameState?.mancheNumber]);
+
+    const generation = useRef(0);
+    useEffect(() => {
+        const epoch = generation.current;
+        attempted.current = undefined;
+        refreshPending.current = false;
+        return () => { generation.current = epoch + 1; };
+    }, [roomId, uid]);
 
     useEffect(() => {
         if (!cycle || !eligible || !foreground || AppState.currentState !== 'active'
             || (cycle.kind !== 'START' && !showAfterResult)
-            || attempted.current === cycle.id || showing.current) return;
+            || attempted.current === cycle.id) return;
         attempted.current = cycle.id;
-        const ad = adRef.current;
-        if (!ad?.loaded || cycle.reconnecting || (getEstimatedPresenceServerNow() ?? Date.now()) >= cycle.deadline) {
+        const phase = room?.gameState?.phase;
+        const expectedPhase = { START: 'DEALING', INTERMISSION: 'MANCHE_END', FINAL: 'MATCH_END' }[cycle.kind];
+        const skip = !freeAccount ? 'account' : phase !== expectedPhase ? 'phase'
+            : cycle.reconnecting ? 'reconnecting'
+            : (getEstimatedPresenceServerNow() ?? Date.now()) >= cycle.deadline ? 'expired' : undefined;
+        const epoch = generation.current;
+        void attemptCycle([roomId, uid, cycle.id].join('/'), adRef.current, skip).then(shown => {
+            if (epoch !== generation.current) return;
+            if (shown) refreshPending.current = true;
             setCompletedId(cycle.id);
-            if (ad && !ad.loaded) ad.load();
-            return;
+            adRef.current?.load();
+        });
+    }, [cycle, eligible, foreground, freeAccount, room?.gameState?.phase, roomId, showAfterResult, uid]);
+
+    useEffect(() => {
+        if (foreground && AppState.currentState === 'active' && refreshPending.current) {
+            refreshPending.current = false;
+            refreshAfterAd();
         }
-        showing.current = cycle.id;
-        const onShowError = (error: unknown) => {
-            LogService.warn('MultiplayerAdCycle', 'Unable to show interstitial.', error);
-            if (showing.current !== cycle.id || opened.current) return;
-            showing.current = undefined;
-            setCompletedId(cycle.id);
-            ad.load();
-        };
-        try {
-            void ad.show().catch(onShowError);
-        } catch (error) {
-            onShowError(error);
-        }
-    }, [cycle, eligible, foreground, showAfterResult]);
+    }, [completedId, foreground, refreshAfterAd]);
 
     const cycleId = cycle?.id;
     useEffect(() => {

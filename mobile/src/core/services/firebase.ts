@@ -28,6 +28,7 @@ import {
     DocumentSnapshot,
     DocumentData,
     FirestoreError,
+    FieldPath,
     query,
     where,
     QuerySnapshot,
@@ -666,18 +667,11 @@ export const updateGameState = (roomId: string, newGameState: Partial<GameState>
  */
 export const updatePlayerChat = async (roomId: string, playerId: string, content: string): Promise<void> => {
     const roomRef = doc(db, ROOMS_COLLECTION, roomId);
-    try {
-        const updateData: any = {};
-        updateData[`quickChats.${playerId}`] = {
-            content,
-            timestamp: Date.now(),
-            nonce: Math.random().toString(36).substring(2, 10)
-        };
-        // Silent update on a decoupled root field
-        await updateDoc(roomRef, updateData);
-    } catch (e) {
-        LogService.error('Firebase', 'Error updating player chat:', e);
-    }
+    await updateDoc(roomRef, new FieldPath('quickChats', playerId), {
+        content,
+        timestamp: Date.now(),
+        nonce: Math.random().toString(36).substring(2, 10),
+    });
 };
 
 /**

@@ -1,7 +1,7 @@
 import { renderHook, act, waitFor } from '@testing-library/react-native';
 import { useGameSync } from '../useGameSync';
 import { GameState, GameRoom, Player, RoomStatus } from '../../../core/types';
-import { onSnapshot, runTransaction } from 'firebase/firestore';
+import { onSnapshot, runTransaction, getDocFromServer } from 'firebase/firestore';
 import { createBaseGameState } from './testUtils';
 
 // Mock Firebase dependencies
@@ -10,6 +10,7 @@ jest.mock('../../../core/services/firebase', () => ({
 }));
 jest.mock('firebase/firestore', () => ({
     doc: jest.fn(),
+    getDocFromServer: jest.fn(),
     onSnapshot: jest.fn().mockReturnValue(() => {}),
     runTransaction: jest.fn((db, cb) => cb({
         get: jest.fn(),
@@ -66,7 +67,7 @@ describe('useGameSync Hook', () => {
     it('subscribes to onSnapshot and updates state when doc exists', () => {
         let snapshotCallback: any;
 
-        (onSnapshot as jest.Mock).mockImplementation((ref, callback) => {
+        (onSnapshot as jest.Mock).mockImplementation((ref, _options, callback) => {
             snapshotCallback = callback;
             return jest.fn(); // unsubscribe mock
         });
@@ -91,6 +92,31 @@ describe('useGameSync Hook', () => {
         expect(result.current.gameState).toEqual(mockGameState);
     });
 
+    it('attend le serveur avant de présenter un cycle reçu du cache', () => {
+        const signalPlayerOnline = jest.fn().mockResolvedValue(undefined);
+        const { result } = renderHook(() => useGameSync({
+            gameId: mockRoomData.roomId, localPlayerId: 'p1', isSoloMode: false, signalPlayerOnline,
+        }));
+        const receive = (onSnapshot as jest.Mock).mock.calls[0][2];
+        const cached = { ...mockRoomData, adCycle: { id: 'old-cycle' } };
+        act(() => receive({ exists: () => true, data: () => cached, metadata: { fromCache: true } }));
+        expect(result.current.roomData).toBeNull();
+        act(() => receive({ exists: () => true, data: () => mockRoomData, metadata: { fromCache: false } }));
+        expect(result.current.roomData).toEqual(mockRoomData);
+    });
+
+    it('relit la salle au retour de pub et signale une partie déjà en cours', async () => {
+        (getDocFromServer as jest.Mock).mockResolvedValue({ data: () => mockRoomData });
+        const signalPlayerOnline = jest.fn().mockResolvedValue(undefined);
+        const { result } = renderHook(() => useGameSync({
+            gameId: mockRoomData.roomId, localPlayerId: 'p1', isSoloMode: false, signalPlayerOnline,
+        }));
+        await act(async () => result.current.refreshAfterAd());
+        expect(getDocFromServer).toHaveBeenCalledTimes(1);
+        expect(result.current.resumedDuringAd).toBe(true);
+        expect(result.current.gameState).toEqual(mockGameState);
+    });
+
     it('opens the waiting lobby from Firestore even while realtime presence is pending', () => {
         const signalPlayerOnline = jest.fn(() => new Promise<void>(() => {}));
         const { result } = renderHook(() => useGameSync({
@@ -100,7 +126,7 @@ describe('useGameSync Hook', () => {
             signalPlayerOnline,
         }));
 
-        const receiveSnapshot = (onSnapshot as jest.Mock).mock.calls[0][1];
+        const receiveSnapshot = (onSnapshot as jest.Mock).mock.calls[0][2];
         const data = jest.fn(() => ({ ...mockRoomData, status: RoomStatus.WAITING, gameState: null }));
         expect(result.current.isStarting).toBe(true);
 
@@ -174,7 +200,7 @@ describe('useGameSync Hook', () => {
 
     it('returns every client to the lobby when a rematch clears gameState', async () => {
         let snapshotCallback: (snapshot: { exists: () => boolean; data: () => GameRoom }) => void = () => undefined;
-        (onSnapshot as jest.Mock).mockImplementation((_ref, callback) => {
+        (onSnapshot as jest.Mock).mockImplementation((_ref, _options, callback) => {
             snapshotCallback = callback;
             return jest.fn();
         });

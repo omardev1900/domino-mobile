@@ -1,20 +1,37 @@
 # Changelog
 
-### Android 2.5.5
+### Android 2.5.8 — APK de test
+
+- Dès l’activation de l’essai Premium, l’application confirme l’accès avant d’afficher une publicité automatique. L’alerte de réserve faible est masquée pour les comptes Premium. Le statut est vérifié une fois par jour, mis à jour dès l’activation et expire à l’heure prévue.
+
+### Android 2.5.7 — APK de test
+
+- Les messages du tchat rapide s’affichent chez les autres joueurs dès le premier envoi, y compris sur une table avec un bot.
+
+### Android 2.5.6 — À publier
+
+- Sur les tables gratuites compatibles, une pause publicitaire est prévue toutes les trois manches. Si la publicité est indisponible, le joueur passe directement à la suite. Le tour démarre quand les joueurs présents sont prêts. Si l’hôte ou les autres joueurs perdent la connexion, le dernier joueur peut poursuivre la même partie.
+
+### 2026-11-26 — Android 2.5.5
+
+Publication sur Google Play confirmée le 2 décembre 2026.
+
+#### Replays
 
 - La capture d’un replay démarre en solo pour un joueur Premium et en multijoueur dès qu’un participant est Premium au lancement du match. Le bouton Replay s’affiche pour les matchs capturés.
 
-### 2026-11-26 — Accueil mobile
+#### Accueil et Premium
 
-- La carte Premium affiche « Découvrir Premium » après un essai déjà utilisé.
+- Le cadeau de bienvenue est crédité automatiquement et s’affiche dans l’accueil après confirmation du serveur. En cas d’erreur, l’accueil reste accessible et le crédit peut être relancé.
+- L’accueil propose l’essai Premium aux comptes éligibles et affiche « Découvrir Premium » après un essai déjà utilisé.
 
-### 2026-11-26 — Boutique mobile
+#### Boutique
 
 - Les articles publics s’affichent pendant la vérification de l’accès Premium. Le solde et l’inventaire se mettent à jour dès la confirmation d’un achat payant.
 - La boutique accepte les achats d’avatars dont l’identifiant contient des espaces, une apostrophe ou des accents.
 - Les articles payants affichent une icône de caddie à côté du prix. Le caddie ouvre la confirmation d’achat.
 
-### Correctifs multijoueurs en préparation
+#### Multijoueur
 
 - La présence est enregistrée dès l’arrivée à la table. Le lobby affiche « Connexion… » si le premier signal manque encore, puis « En ligne » dès sa réception.
 - Le lancement automatique reprend quand les joueurs se reconnectent. Une place libérée peut être occupée par un nouvel invité ou un bot, et un invité connecté peut reprendre la table si l’hôte se déconnecte.
@@ -25,7 +42,7 @@
 
 - Les abonnés Premium peuvent continuer à jouer avec leur réserve de 100 pièces.
 - La publicité de fin de partie solo et son résumé s’affichent une seule fois.
-- Le cadeau de bienvenue est crédité automatiquement et s’affiche dans l’accueil après confirmation du serveur. En cas d’erreur, l’accueil reste accessible et le crédit peut être relancé.
+- Le cadeau de bienvenue se ferme à la validation et le crédit initial est enregistré une seule fois.
 - Lorsque la coordination des pubs est activée, les tables mixtes démarrent sans publicité. En fin de match, seuls les joueurs gratuits voient une publicité si elle est disponible. Les scores restent accessibles indépendamment pour chaque joueur.
 
 ### 2026-11-18

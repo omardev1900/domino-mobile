@@ -2,15 +2,15 @@ import * as admin from 'firebase-admin';
 import * as functions from 'firebase-functions';
 
 import { LogService } from './core/services/LogService';
-import { closeRoomAndClearUsers } from './roomLifecycle';
+import { closeRoomAndClearUsers, FINISHED_ROOM_RETENTION_MS, INACTIVE_ROOM_MS } from './roomLifecycle';
 
 export const cleanupGhostRoomsCron = functions.pubsub
     .schedule('every 15 minutes')
     .onRun(async () => {
         const db = admin.firestore();
         const now = Date.now();
-        const staleCutoff = now - 15 * 60 * 1000;
-        const finishedCutoff = now - 24 * 60 * 60 * 1000;
+        const staleCutoff = now - INACTIVE_ROOM_MS;
+        const finishedCutoff = now - FINISHED_ROOM_RETENTION_MS;
 
         try {
             const staleRooms = await db
