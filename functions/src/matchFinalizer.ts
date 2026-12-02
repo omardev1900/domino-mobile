@@ -269,6 +269,13 @@ export const finalizeCoordinatedMatch = async (
             updatedAt: now,
         }, { merge: true });
 
+        const matchAnalyticsId = createHash('sha256').update(finalizationId).digest('hex');
+        transaction.set(db.collection('analytics_matches').doc(matchAnalyticsId), {
+            completedAt: now,
+            gameMode,
+            winningCondition,
+        });
+
         finishReplayCapture(db, transaction, roomId, room);
         transaction.update(roomRef, {
             status: 'FINISHED',

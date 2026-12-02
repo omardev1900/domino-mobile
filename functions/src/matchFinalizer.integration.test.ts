@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import * as admin from 'firebase-admin';
 
@@ -63,5 +64,12 @@ describe('matchFinalizer avec Firestore Emulator', () => {
         assert.equal(analytics?.totalGames, 1);
         assert.equal(analytics?.byMode?.SCORE, 1);
         assert.equal(analytics?.byWinningCondition?.['SCORE:10'], 1);
+
+        const matchId = createHash('sha256').update(finalRoomData?.finalization.id).digest('hex');
+        const match = (await db.collection('analytics_matches').doc(matchId).get()).data();
+        assert.ok(match);
+        assert.equal(match.gameMode, 'SCORE');
+        assert.equal(match.winningCondition, '10');
+        assert.equal(getLeagueDateKey(match.completedAt), analytics?.date);
     });
 });
