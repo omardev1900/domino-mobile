@@ -27,7 +27,7 @@ import { createSavePurchasedReplay, createDeleteReplaySlot, createOpenSavedRepla
 import { createPurchaseReplay, createReadPurchasedReplay } from './replayPurchase';
 import { createStripeCheckout } from './premiumStripeCheckout';
 import { createStripeWebhook } from './premiumStripeWebhook';
-import { createRechargeCodeEmailSender } from './premiumBrevoEmail';
+import { createRechargeCodeEmailSender } from './premiumResendEmail';
 import { createPremiumRechargeCodeReader } from './premiumRechargeCode';
 import { createStripeCustomerPortal } from './premiumStripePortal';
 import { getMonthlyCochonsFromHistory } from './matchFinalizer';
@@ -602,3 +602,8 @@ export const coordinateMatchmakingPresenceV1 = createMatchmakingPresenceCoordina
 export const submitGameAction = createSubmitGameAction(db);
 export const projectPublicRoomViewsV1 = createPublicRoomProjection(db);
 export const requestRematch = createRequestRematch(db);
+import {premiumAdmin,premiumScan} from './premiumSync';
+export const managePremiumPayment=premiumAdmin(db);
+export const reconcilePremiumPayments=premiumScan(db);
+import {checkPremiumEmails} from './premiumResendEmail';
+export const monitorPremiumEmails=checkPremiumEmails(db);

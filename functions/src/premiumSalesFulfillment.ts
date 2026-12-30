@@ -34,15 +34,15 @@ export async function fulfillPaidRecharge(
     const codeRef = db.collection('premium_codes').doc(hashPremiumCode(code));
 
     return db.runTransaction(async transaction => {
-        const [saleSnapshot, eventSnapshot] = await Promise.all([
+        const [saleSnapshot, eventSnapshot, existingCode] = await Promise.all([
             transaction.get(saleRef),
-            transaction.get(eventRef),
+            transaction.get(eventRef), transaction.get(codeRef),
         ]);
         const sale = saleSnapshot.exists ? saleSnapshot.data() as SaleData : undefined;
         if (!sale || sale.kind !== 'RECHARGE' || !sale.productId) {
             throw new Error('Vente de recharge introuvable.');
         }
-        if (eventSnapshot.exists || sale.status === 'PAID') {
+        if (existingCode.exists || eventSnapshot.exists || sale.status === 'PAID') {
             return { code, alreadyFulfilled: true };
         }
         const product = getPremiumSaleProduct(sale.productId);

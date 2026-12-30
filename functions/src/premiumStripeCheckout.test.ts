@@ -25,7 +25,7 @@ describe('Stripe Checkout CORS', () => {
 
 describe('Stripe Checkout form', () => {
     it('uses server-side prices for a recharge and never a client-provided amount', () => {
-        const form = buildStripeCheckoutForm(getPremiumSaleProduct('premium_recharge_7d'), 'sale_123', {});
+        const form = buildStripeCheckoutForm(getPremiumSaleProduct('premium_recharge_7d'), 'sale_123', {email:'joueur@example.com'});
         assert.equal(form.get('mode'), 'payment');
         assert.equal(form.get('allow_promotion_codes'), 'true');
         assert.equal(form.get('line_items[0][price_data][unit_amount]'), '399');

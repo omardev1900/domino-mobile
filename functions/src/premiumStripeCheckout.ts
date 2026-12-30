@@ -14,7 +14,7 @@ const LOCAL_WEB_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 
 const checkoutInputSchema = z.object({
     productId: z.string().min(1).max(80),
-    email: z.string().trim().email().max(320).optional(),
+    email: z.string().trim().email().max(320),
 }).strict();
 
 type CheckoutInput = z.infer<typeof checkoutInputSchema>;
@@ -110,7 +110,7 @@ export const createStripeCheckout = (db: admin.firestore.Firestore) =>
                 priceCents: product.priceCents,
                 currency: product.currency,
                 coins: product.coins,
-                provider: 'STRIPE',
+                provider: 'STRIPE', syncVersion: 2,
                 email: input.email ?? null,
                 accountUid,
                 status: 'CHECKOUT_CREATED',

@@ -1,9 +1,9 @@
 import * as admin from 'firebase-admin';
 import { getPremiumSaleProduct } from './premiumSalesCatalog';
 
-type SubscriptionSale = { kind?: string; productId?: string; accountUid?: string | null };
+type SubscriptionSale = { email?:string; kind?: string; productId?: string; accountUid?: string | null };
 type StoredSubscription = { saleId?: string; productId?: string; accountUid?: string; currentPeriodEnd?: admin.firestore.Timestamp };
-type Entitlement = { expiresAt?: admin.firestore.Timestamp; trialUsedAt?: admin.firestore.Timestamp };
+type Entitlement = { revokedAt?:unknown; source?:string; expiresAt?: admin.firestore.Timestamp; trialUsedAt?: admin.firestore.Timestamp };
 type Economy = { coins?: number };
 
 export type PaidSubscriptionPeriod = {
@@ -13,6 +13,8 @@ export type PaidSubscriptionPeriod = {
     invoiceId: string;
     eventId: string;
     periodEnd: number;
+    linkOnly?:boolean;
+    recover?:boolean;
 };
 
 const toMillis = (value: admin.firestore.Timestamp | undefined): number => value?.toMillis() ?? 0;
@@ -56,6 +58,9 @@ export async function fulfillPaidSubscriptionPeriod(
         const economy = (userSnapshot.data()?.economy ?? {}) as Economy;
         const alreadyFulfilled = periodSnapshot.exists || invoiceSnapshot.exists;
 
+        if(alreadyFulfilled||eventSnapshot.exists||toMillis(stored?.currentPeriodEnd)>payment.periodEnd)return {alreadyFulfilled:true};
+        if(payment.recover&&(entitlementSnapshot.exists||!userSnapshot.exists||stored))throw Error('Dossier modifié');
+        if(entitlement?.revokedAt||payment.linkOnly&&(entitlement?.source!=='ADMIN_GRANT'||toMillis(entitlement.expiresAt)<=Date.now()))throw Error('Droit à vérifier');
         transaction.set(eventRef, {
             provider: 'STRIPE', type: 'SUBSCRIPTION_PAYMENT', saleId: payment.saleId, subscriptionId: payment.subscriptionId,
             invoiceId: payment.invoiceId, processedAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -73,13 +78,15 @@ export async function fulfillPaidSubscriptionPeriod(
             saleId: payment.saleId, subscriptionId: payment.subscriptionId, periodEnd: payment.periodEnd,
             processedAt: admin.firestore.FieldValue.serverTimestamp(),
         }, { merge: true });
-        if (alreadyFulfilled) return { alreadyFulfilled: true };
+
 
         transaction.set(periodRef, {
             saleId: payment.saleId, subscriptionId: payment.subscriptionId, invoiceId: payment.invoiceId,
-            periodEnd: admin.firestore.Timestamp.fromMillis(payment.periodEnd), coins: product.coins,
+            periodEnd: admin.firestore.Timestamp.fromMillis(payment.periodEnd), coins: payment.linkOnly?0:product.coins, linkedManual:!!payment.linkOnly,
             fulfilledAt: admin.firestore.FieldValue.serverTimestamp(),
         });
+        if(payment.linkOnly)return {alreadyFulfilled:false};
+        if(!stored&&!payment.recover&&sale.email)transaction.create(db.doc('premium_outbox/'+payment.saleId),{email:sale.email,productId:product.id,status:'PENDING',createdAt:new Date(),updatedAt:new Date()});
         transaction.create(
             db.collection('coin_wallets').doc(sale.accountUid).collection('entries').doc(`premium_period_${payment.subscriptionId}_${payment.periodEnd}`),
             { amount: product.coins, reason: 'PREMIUM_SUBSCRIPTION_CREDIT', subscriptionId: payment.subscriptionId, periodEnd: payment.periodEnd, createdAt: Date.now(), balanceAfter: (typeof economy.coins === 'number' ? economy.coins : 0) + product.coins },

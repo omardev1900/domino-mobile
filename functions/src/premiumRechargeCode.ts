@@ -1,3 +1,4 @@
+import {syncSale} from './premiumSync';
 import * as admin from 'firebase-admin';
 import * as functions from 'firebase-functions';
 import { defineSecret } from 'firebase-functions/params';
@@ -46,9 +47,13 @@ export const createPremiumRechargeCodeReader = (db: admin.firestore.Firestore) =
             const session = await response.json() as StripeCheckoutSession;
             const saleId = session.metadata?.saleId;
             if (session.payment_status !== 'paid' || !saleId) { res.status(202).json({ pending: true }); return; }
+            const initial=await db.collection('premium_sales').doc(saleId).get();
+            if(initial.get('stripeCheckoutSessionId')===session.id&&initial.get('syncVersion')===2&&initial.get('status')==='CHECKOUT_OPEN'){
+                try{await syncSale(db,saleId,'success');}catch{res.status(202).json({pending:true});return;}
+            }
             const saleSnapshot = await db.collection('premium_sales').doc(saleId).get();
             const sale = saleSnapshot.data() as { kind?: string; status?: string; stripeCheckoutSessionId?: string; productId?: string } | undefined;
-            if (!sale || sale.stripeCheckoutSessionId !== session.id || !sale.productId) {
+            if (['REFUNDED','PARTIAL_REFUND','DISPUTED','REVIEW'].includes(saleSnapshot.get('verification')) || !sale || sale.stripeCheckoutSessionId !== session.id || !sale.productId) {
                 res.status(202).json({ pending: true });
                 return;
             }
